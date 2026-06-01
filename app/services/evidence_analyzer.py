@@ -1,3 +1,4 @@
+from app.core.config import get_settings
 from app.schemas.evidence_analysis import (
     EvidenceAnalysisRequest,
     EvidenceAnalysisResponse,
@@ -5,10 +6,67 @@ from app.schemas.evidence_analysis import (
     EvidenceType,
     RiskLevel,
 )
+from app.services.gemini_client import GeminiClient
 
 
 class EvidenceAnalyzer:
+    def __init__(self) -> None:
+        self.settings = get_settings()
+        self.gemini_client: GeminiClient | None = None
+
+        if self.settings.ai_provider.lower() == "gemini":
+            self.gemini_client = GeminiClient(self.settings)
+
     def analyze(self, request: EvidenceAnalysisRequest) -> EvidenceAnalysisResponse:
+        if self.gemini_client is not None:
+            try:
+                return self._analyze_with_gemini(request)
+            except Exception:
+                if not self.settings.ai_fallback_to_rules:
+                    raise
+
+        return self._analyze_with_rules(request)
+
+    def _analyze_with_gemini(
+        self,
+        request: EvidenceAnalysisRequest,
+    ) -> EvidenceAnalysisResponse:
+        prompt = f"""
+You are an AI compliance evidence reviewer for CompliPilot.
+
+Analyze the evidence metadata below and return a strict JSON object matching the response schema.
+
+Rules:
+- Be practical and audit-focused.
+- Do not invent facts not present in the metadata.
+- If evidence is not linked to a requirement, mention that as missing information.
+- If linked to a requirement, evaluate whether the evidence appears to support it.
+- Keep findings and suggested actions concise.
+- Confidence must be between 0 and 1.
+- riskLevel must be one of LOW, MEDIUM, HIGH, CRITICAL.
+
+Evidence:
+organizationId: {request.organization_id}
+evidenceId: {request.evidence_id}
+title: {request.title}
+description: {request.description}
+evidenceType: {request.evidence_type}
+sourceType: {request.source_type}
+contentType: {request.content_type}
+fileSizeBytes: {request.file_size_bytes}
+externalUrl: {request.external_url}
+linkedRequirementCode: {request.linked_requirement_code}
+linkedRequirementTitle: {request.linked_requirement_title}
+"""
+
+        parsed = self.gemini_client.generate_structured(
+            prompt=prompt,
+            response_schema=EvidenceAnalysisResponse,
+        )
+
+        return parsed
+
+    def _analyze_with_rules(self, request: EvidenceAnalysisRequest) -> EvidenceAnalysisResponse:
         findings: list[str] = []
         missing_information: list[str] = []
         suggested_actions: list[str] = []

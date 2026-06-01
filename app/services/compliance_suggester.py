@@ -1,13 +1,91 @@
+from app.core.config import get_settings
 from app.schemas.compliance_suggestion import (
     ComplianceEvidenceSuggestionRequest,
     ComplianceEvidenceSuggestionResponse,
     CoverageLevel,
     SuggestionRiskLevel,
 )
+from app.services.gemini_client import GeminiClient
 
 
 class ComplianceEvidenceSuggester:
+    def __init__(self) -> None:
+        self.settings = get_settings()
+        self.gemini_client: GeminiClient | None = None
+
+        if self.settings.ai_provider.lower() == "gemini":
+            self.gemini_client = GeminiClient(self.settings)
+
     def suggest(
+        self,
+        request: ComplianceEvidenceSuggestionRequest,
+    ) -> ComplianceEvidenceSuggestionResponse:
+        if self.gemini_client is not None:
+            try:
+                return self._suggest_with_gemini(request)
+            except Exception:
+                if not self.settings.ai_fallback_to_rules:
+                    raise
+
+        return self._suggest_with_rules(request)
+
+    def _suggest_with_gemini(
+        self,
+        request: ComplianceEvidenceSuggestionRequest,
+    ) -> ComplianceEvidenceSuggestionResponse:
+        evidence_text = "\n".join(
+            [
+                (
+                    f"- id={evidence.evidence_id}; "
+                    f"title={evidence.title}; "
+                    f"description={evidence.description}; "
+                    f"type={evidence.evidence_type}; "
+                    f"source={evidence.source_type}; "
+                    f"contentType={evidence.content_type}; "
+                    f"url={evidence.external_url}"
+                )
+                for evidence in request.linked_evidence
+            ]
+        )
+
+        if not evidence_text:
+            evidence_text = "No linked evidence."
+
+        prompt = f"""
+You are an AI compliance reviewer for CompliPilot.
+
+Review the compliance requirement and linked evidence. Return a strict JSON object matching the response schema.
+
+Rules:
+- Do not invent evidence.
+- Evaluate whether linked evidence sufficiently supports the requirement.
+- Missing evidence should be concrete and actionable.
+- Suggested actions should tell the user what to upload/link next.
+- coverageLevel must be one of NONE, WEAK, PARTIAL, STRONG.
+- riskLevel must be one of LOW, MEDIUM, HIGH, CRITICAL.
+- confidence must be between 0 and 1.
+
+Compliance item:
+organizationId: {request.organization_id}
+complianceItemId: {request.compliance_item_id}
+requirementCode: {request.requirement_code}
+requirementTitle: {request.requirement_title}
+requirementDescription: {request.requirement_description}
+complianceStatus: {request.compliance_status}
+notes: {request.notes}
+
+Linked evidence:
+{evidence_text}
+"""
+
+        parsed = self.gemini_client.generate_structured(
+            prompt=prompt,
+            response_schema=ComplianceEvidenceSuggestionResponse,
+        )
+
+        return parsed
+
+    def _suggest_with_rules(
         self,
         request: ComplianceEvidenceSuggestionRequest,
     ) -> ComplianceEvidenceSuggestionResponse:
